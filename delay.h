@@ -3,13 +3,12 @@
 
 #include "stm32f10x.h"
 
-/* 初始化滴答计时器 SysTick（1ms 一次中断） */
-void Delay_Init(void);
+/*
+ * 纯软件延时（不使用任何定时器、不使用 SysTick 中断）
+ * 通过空循环消耗 CPU 时间实现，精度一般，足够按键消抖和普通演示使用
+ */
 
-/* 毫秒延时：Delay_a(100) 表示延时 100 毫秒 */
+/* 毫秒延时：Delay_a(100) 表示约 100 毫秒 */
 void Delay_a(uint32_t ms);
-
-/* 获取当前滴答毫秒数（供多任务非阻塞计时用） */
-uint32_t Delay_GetTick(void);
 
 #endif
