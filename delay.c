@@ -31,3 +31,13 @@ void Delay_a(uint32_t ms)
     uint32_t start = s_tick_ms;          /* 记录起始时刻 */
     while ((s_tick_ms - start) < ms);    /* 差值达到 ms 即退出（用差值可避免溢出问题） */
 }
+
+/**
+  * @brief  获取当前滴答毫秒数
+  * @note   配合"记录上次时间 + 差值判断"可实现非阻塞定时，
+  *         让蜂鸣器和 RGB 灯各自独立计时、互不耽误
+  */
+uint32_t Delay_GetTick(void)
+{
+    return s_tick_ms;
+}
