@@ -8,8 +8,8 @@ volatile uint8_t g_key2_event = 0;
 /**
   * @brief  按键外部中断初始化
   *         K1(PA0) -> EXTI0，K2(PC13) -> EXTI13，上升沿触发（按下为高电平）
-  * @note   仍然不用定时器：中断里的按键确认时间用软件延时 Delay_a() 实现
- *         灵敏度和消抖都由 KEY_HOLD_MS 一个宏控制，改大=更不灵敏
+  * @note   中断里的按键确认时间用 Delay_a()（SysTick 精准 1ms 延时）实现
+  *         灵敏度和消抖都由 KEY_HOLD_MS 一个宏控制，改大=更不灵敏
   */
 void KEY_EXTI_Init(void)
 {
