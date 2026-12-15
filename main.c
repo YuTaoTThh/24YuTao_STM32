@@ -3,14 +3,17 @@
 #include "led.h"
 #include "beep.h"
 #include "delay.h"
+#include "usart.h"
 
 /*
  * K1(PA0/EXTI0)：按一下灯亮，再按一下灯灭，上电默认灭
  * K2(PC13/EXTI13)：按一下启动 SOS，再按一下关闭，上电默认关闭
  *
- * 按键改为外部中断驱动：中断里只置事件标志，主循环消费标志翻转状态
- * SOS 时序：三短 + 三长 + 三短（... --- ...）
- * 全程不用定时器（按键用 EXTI 外部中断，延时用纯软件循环）
+ * 串口 USART1(PA9/PA10)：115200-8-N-1， interruption 接收
+ *   上电/按 RESET 复位后，串口发送 "reset"（电脑上可见）
+ *   电脑发来的数据，原样回显（验证收发双向正常）
+ *
+ * 按键/串口接收都用中断；延时用纯软件循环，全程不用定时器
  */
 
 /* 时间单位（毫秒）。改这一个数就能整体调快/调慢 SOS 节奏 */
@@ -79,8 +82,23 @@ static void KEY_Process(void)
 }
 
 /**
-  * @brief  SOS 播放用的分片延时：每 10ms 处理一次按键事件
-  * @note   这样即使 SOS 正在响，按 K1/K2 也能在 10ms 内响应
+  * @brief  处理串口接收：电脑发来一帧（回车/换行结束）就原样回显 + 提示
+  */
+static void USART_Process(void)
+{
+    if (g_usart_rx_done)
+    {
+        USART1_SendString((const char *)g_usart_rx_buf);   /* 回显收到的内容 */
+        USART1_SendString("\r\n");                         /* 换行 */
+
+        g_usart_rx_len  = 0;                               /* 清空缓冲，准备下一帧 */
+        g_usart_rx_done = 0;
+    }
+}
+
+/**
+  * @brief  SOS 播放用的分片延时：每 10ms 处理一次按键和串口事件
+  * @note   这样即使 SOS 正在响，按 K1/K2 或串口收发也能在 10ms 内响应
   */
 static void SOS_Delay(uint16_t ms)
 {
@@ -89,6 +107,7 @@ static void SOS_Delay(uint16_t ms)
         Delay_a(10);
         ms -= 10;
         KEY_Process();                          /* 播放期间随时响应按键 */
+        USART_Process();                        /* 播放期间也能回显串口数据 */
         if (sos_on == 0)
         {
             return;                             /* K2 关闭了 SOS，立即退出 */
@@ -102,20 +121,27 @@ static void SOS_Delay(uint16_t ms)
 
 int main(void)
 {
-    KEY_EXTI_Init();     /* 按键外部中断初始化 */
-    LED_Init();          /* RGB 灯初始化（默认全灭） */
-    BEEP_Init();         /* 蜂鸣器初始化（默认不响） */
+    KEY_EXTI_Init();              /* 按键外部中断初始化 */
+    LED_Init();                   /* RGB 灯初始化（默认全灭） */
+    BEEP_Init();                  /* 蜂鸣器初始化（默认不响） */
+    USART1_Init(USART1_BAUDRATE); /* 串口初始化 115200 */
 
     /* 上电默认全部关闭 */
     LED_SetColor(LED_OFF);
     BEEP_OFF();
+
+    /* 每次上电/复位后，通过串口向电脑发送 reset */
+    USART1_SendString("reset\r\n");
 
     while (1)
     {
         /* 1. 处理外部中断产生的按键事件 */
         KEY_Process();
 
-        /* 2. SOS 运行中：按表走一步 */
+        /* 2. 处理串口接收（回显电脑发来的数据） */
+        USART_Process();
+
+        /* 3. SOS 运行中：按表走一步 */
         if (sos_on)
         {
             if (sos_table[step].beep_on)
