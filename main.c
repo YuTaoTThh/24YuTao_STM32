@@ -4,6 +4,9 @@
 #include "beep.h"
 #include "delay.h"
 #include "usart.h"
+#include "dht11.h"
+#include "lcd.h"
+#include "font.h"
 
 /*
  * 灯的节奏改用 SysTick 精准定时器（Delay_Init/Delay_a 基于内核 SysTick，1ms 精准时基）
@@ -15,6 +18,9 @@
  * K1(PA0/EXTI0)：按一下灯亮，再按一下灯灭（与串口命令共用灯状态）
  * K2(PC13/EXTI13)：按一下启动 SOS（三短三长三短），再按一下关闭
  * 按键与串口接收用中断；SOS/消抖节奏用 SysTick 精准延时
+ *
+ * DHT11(PA4)：每 2 秒读一次温湿度，显示在 3.2寸 ILI9341 屏幕上（中文）
+ *   ★ PA4(JP4第1脚) 需外接 4.7K 上拉到 3V3
  */
 
 /* 时间单位（毫秒）。改这一个数就能整体调快/调慢 SOS 节奏 */
@@ -54,6 +60,40 @@ static const SosStep_TypeDef sos_table[] =
 static uint8_t led_on  = 0;    /* 灯开关：0=灭，1=亮，上电默认灭 */
 static uint8_t sos_on  = 0;    /* SOS 开关：0=关，1=开，上电默认关 */
 static uint8_t step    = 0;    /* 当前播放到时序表的第几步 */
+
+/* DHT11 采集时间戳（毫秒，用 SysTick） */
+static uint32_t dht11_last_time = 0;
+
+/**
+  * @brief  在屏幕上显示温湿度（中文）
+  * @note   布局：第1行"温度:xxC"，第2行"湿度:xx%"
+  */
+static void LCD_ShowDHT11(uint8_t humi, uint8_t temp)
+{
+    char buf[4];
+
+    /* ---- 第 1 行：温度 ---- */
+    LCD_ShowHZ(16, 60, FONT_CN_INDEX_WEN, LCD_COLOR_CYAN, LCD_COLOR_BLACK);  /* 温 */
+    LCD_ShowHZ(36, 60, FONT_CN_INDEX_DU,  LCD_COLOR_CYAN, LCD_COLOR_BLACK);  /* 度 */
+    LCD_ShowChar(58, 65, ':', LCD_COLOR_WHITE, LCD_COLOR_BLACK);
+
+    buf[0] = '0' + temp / 10;   /* 十位 */
+    buf[1] = '0' + temp % 10;   /* 个位 */
+    buf[2] = 'C';               /* 摄氏度符号用 C 代替 */
+    buf[3] = '\0';
+    LCD_ShowString(72, 65, buf, LCD_COLOR_YELLOW, LCD_COLOR_BLACK);
+
+    /* ---- 第 2 行：湿度 ---- */
+    LCD_ShowHZ(16, 110, FONT_CN_INDEX_SHI, LCD_COLOR_CYAN, LCD_COLOR_BLACK); /* 湿 */
+    LCD_ShowHZ(36, 110, FONT_CN_INDEX_DU,  LCD_COLOR_CYAN, LCD_COLOR_BLACK); /* 度 */
+    LCD_ShowChar(58, 115, ':', LCD_COLOR_WHITE, LCD_COLOR_BLACK);
+
+    buf[0] = '0' + humi / 10;
+    buf[1] = '0' + humi % 10;
+    buf[2] = '%';
+    buf[3] = '\0';
+    LCD_ShowString(72, 115, buf, LCD_COLOR_YELLOW, LCD_COLOR_BLACK);
+}
 
 /**
   * @brief  处理按键事件：只有事件标志为 1 时才翻转对应状态
@@ -141,18 +181,31 @@ static void SOS_Delay(uint16_t ms)
 
 int main(void)
 {
+    DHT11_Data_TypeDef dht11_data;
+
     Delay_Init();                 /* SysTick 精准 1ms 时基（灯的节奏/SOS/消抖都用它） */
     KEY_EXTI_Init();              /* 按键外部中断初始化 */
     LED_Init();                   /* RGB 灯初始化（默认全灭） */
     BEEP_Init();                  /* 蜂鸣器初始化（默认不响） */
     USART1_Init(USART1_BAUDRATE); /* 串口初始化 115200 */
+    LCD_Init();                   /* ILI9341 屏幕初始化 */
+    DHT11_Init();                 /* DHT11 数据脚 PA4 初始化 */
 
     /* 上电默认全部关闭 */
     LED_SetColor(LED_OFF);
     BEEP_OFF();
 
+    /* 屏幕清屏并显示静态提示 */
+    LCD_Clear(LCD_COLOR_BLACK);
+    LCD_ShowString(16, 20, "DHT11 Monitor", LCD_COLOR_GREEN, LCD_COLOR_BLACK);
+
     /* 每次上电/复位后，通过串口向电脑发送 reset */
     USART1_SendString("reset\r\n");
+    USART1_SendString("DHT11+LCD init done\r\n");
+
+    /* DHT11 上电后需等待 2 秒稳定（说明书要求） */
+    Delay_a(2000);
+    dht11_last_time = Delay_GetTick();
 
     while (1)
     {
@@ -162,7 +215,33 @@ int main(void)
         /* 2. 处理串口命令：'1' 红灯亮，'2' 灯灭，其它回显 */
         USART_Process();
 
-        /* 3. SOS 运行中：按表走一步 */
+        /* 3. 每 2 秒读一次 DHT11 并刷新屏幕（说明书要求采样间隔 >= 2s） */
+        if ((Delay_GetTick() - dht11_last_time) >= 2000)
+        {
+            dht11_last_time = Delay_GetTick();
+
+            if (DHT11_ReadData(&dht11_data) == 0)
+            {
+                /* 显示到屏幕 */
+                LCD_ShowDHT11(dht11_data.humidity_int, dht11_data.temp_int);
+
+                /* 同时串口打印，方便验证 */
+                USART1_SendString("Temp:");
+                USART1_SendByte('0' + dht11_data.temp_int / 10);
+                USART1_SendByte('0' + dht11_data.temp_int % 10);
+                USART1_SendString("C  Humi:");
+                USART1_SendByte('0' + dht11_data.humidity_int / 10);
+                USART1_SendByte('0' + dht11_data.humidity_int % 10);
+                USART1_SendString("%\r\n");
+            }
+            else
+            {
+                LCD_ShowString(16, 160, "DHT11 ERROR   ", LCD_COLOR_RED, LCD_COLOR_BLACK);
+                USART1_SendString("DHT11 read error\r\n");
+            }
+        }
+
+        /* 4. SOS 运行中：按表走一步 */
         if (sos_on)
         {
             if (sos_table[step].beep_on)
