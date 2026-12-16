@@ -1,47 +1,66 @@
 #include "delay.h"
 
 /*
- * SysTick 精准延时：SysTick 是 Cortex-M3 内核自带的 24 位系统滴答定时器，
- * 配置为 1ms 中断一次，s_tick_ms 每毫秒加 1，延时用"差值"判断，避免计数溢出出错。
- * 注意：这不是通用定时器 TIM1~TIM7，是内核 SysTick。
+ * FreeRTOS 下的延时实现：
+ *   SysTick 由 FreeRTOS 内核接管，作为系统 tick（1ms）。本文件不再定义
+ *   SysTick_Handler（否则与 port.c 的 xPortSysTickHandler 重复定义）。
+ *
+ *   Delay_a() 分两种情况：
+ *     1) 调度器已启动 -> vTaskDelay(ms)，任务阻塞让出 CPU（推荐）
+ *     2) 调度器未启动 -> 软件空循环（LCD_Init 上电复位等在启动调度器前调用）
  */
 
-/* 滴答计数：每 1ms 加 1，由 SysTick 中断服务函数更新 */
-static volatile uint32_t s_tick_ms = 0;
+/* 调度器未启动时的软件毫秒延时（72MHz 标定，约 1ms/次） */
+static void Delay_a_sw(uint32_t ms)
+{
+    volatile uint32_t i;
+    while (ms--)
+    {
+        i = SystemCoreClock / 8000;   /* 72MHz/8000 = 9000，约 1ms */
+        while (i--);
+    }
+}
 
-/**
-  * @brief  初始化 SysTick，配置为 1ms 中断一次
-  * @note   SystemCoreClock 由 system_stm32f10x.c 提供（指南者 = 72MHz）
-  *         72MHz / 1000 = 72000 个时钟周期 = 1ms
-  */
+/** 兼容旧接口：FreeRTOS 下无需配置 SysTick（内核启动调度器时自动配置） */
 void Delay_Init(void)
 {
-    SysTick_Config(SystemCoreClock / 1000);
+    /* nothing to do */
 }
 
 /**
-  * @brief  SysTick 中断服务函数：每 1ms 执行一次
-  * @note   若 stm32f10x_it.c 中已有同名空函数，必须注释掉，否则重复定义
-  */
-void SysTick_Handler(void)
-{
-    s_tick_ms++;
-}
-
-/**
-  * @brief  毫秒精准延时：Delay_a(100) 即延时 100 毫秒
-  * @param  ms 要延时的毫秒数
+  * @brief  毫秒延时
+  * @note   调度器运行 -> vTaskDelay（精准、让出 CPU）；未运行 -> 软件循环
   */
 void Delay_a(uint32_t ms)
 {
-    uint32_t start = s_tick_ms;          /* 记录起始时刻 */
-    while ((s_tick_ms - start) < ms);    /* 差值达到 ms 即退出（差值法可避免溢出问题） */
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
+    {
+        vTaskDelay(ms);              /* 1 tick = 1ms */
+    }
+    else
+    {
+        Delay_a_sw(ms);
+    }
 }
 
 /**
-  * @brief  读取当前滴答毫秒数
+  * @brief  微秒延时（软件循环，供 DHT11 单总线时序使用）
+  * @note   72MHz 下 SystemCoreClock/8000000 = 9，约 1us 一次循环
+  */
+void Delay_us(uint32_t us)
+{
+    volatile uint32_t i;
+    while (us--)
+    {
+        i = SystemCoreClock / 8000000;   /* 9，约 1us */
+        while (i--);
+    }
+}
+
+/**
+  * @brief  读取系统 tick 毫秒数（1 tick = 1ms）
   */
 uint32_t Delay_GetTick(void)
 {
-    return s_tick_ms;
+    return (uint32_t)xTaskGetTickCount();
 }

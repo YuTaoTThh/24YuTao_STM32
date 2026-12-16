@@ -20,8 +20,8 @@ void KEY_EXTI_Init(void)
     /* 1. 使能 AFIO（外部中断线映射必须） + GPIOA + GPIOC 时钟 */
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_AFIO | KEY1_GPIO_CLK | KEY2_GPIO_CLK, ENABLE);
 
-    /* 2. 设置 NVIC 优先级分组（整个系统设置一次即可） */
-    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_2);
+    /* 2. NVIC 优先级分组：FreeRTOS(Cortex-M3) 要求 Group_4（全 4 位抢占优先级） */
+    NVIC_PriorityGroupConfig(NVIC_PriorityGroup_4);
 
     /* 3. GPIO 配浮空输入（外部已有 4.7K 下拉，按下接 3V3） */
     GPIO_InitStructure.GPIO_Mode  = GPIO_Mode_IN_FLOATING;
@@ -60,37 +60,28 @@ void KEY_EXTI_Init(void)
 
 /**
   * @brief  K1 外部中断服务函数：PA0 -> EXTI0
-  * @note   若 stm32f10x_it.c 里有同名空函数，必须注释掉，否则重复定义报错
+  * @note   FreeRTOS 版：中断里只置"原始按下"标志并清中断，绝不调用延时/阻塞 API。
+  *         消抖确认（KEY_HOLD_MS）与等待松开都移到按键任务 Key_Task 中执行。
+  *         若 stm32f10x_it.c 里有同名空函数，必须注释掉，否则重复定义报错。
   */
 void EXTI0_IRQHandler(void)
 {
     if (EXTI_GetITStatus(KEY1_EXTI_LINE) != RESET)
     {
-        Delay_a(KEY_HOLD_MS);                          /* 确认时间：按住足够久才算一次 */
-        if (GPIO_ReadInputDataBit(KEY1_GPIO_PORT, KEY1_GPIO_PIN) == KEY_ON)
-        {
-            g_key1_event = 1;                          /* 只置事件，不直接控灯 */
-        }
-        /* 等待松开，避免一次长按重复触发 */
-        while (GPIO_ReadInputDataBit(KEY1_GPIO_PORT, KEY1_GPIO_PIN) == KEY_ON);
+        g_key1_event = 1;                              /* 只置原始事件，交给任务处理 */
         EXTI_ClearITPendingBit(KEY1_EXTI_LINE);        /* 清中断标志 */
     }
 }
 
 /**
   * @brief  K2 外部中断服务函数：PC13 -> EXTI15_10
-  * @note   若 stm32f10x_it.c 里有同名空函数，必须注释掉，否则重复定义报错
+  * @note   FreeRTOS 版：同上，中断里只置标志。
   */
 void EXTI15_10_IRQHandler(void)
 {
     if (EXTI_GetITStatus(KEY2_EXTI_LINE) != RESET)
     {
-        Delay_a(KEY_HOLD_MS);                          /* 确认时间：按住足够久才算一次 */
-        if (GPIO_ReadInputDataBit(KEY2_GPIO_PORT, KEY2_GPIO_PIN) == KEY_ON)
-        {
-            g_key2_event = 1;                          /* 只置事件，不直接控蜂鸣器 */
-        }
-        while (GPIO_ReadInputDataBit(KEY2_GPIO_PORT, KEY2_GPIO_PIN) == KEY_ON);
+        g_key2_event = 1;                              /* 只置原始事件 */
         EXTI_ClearITPendingBit(KEY2_EXTI_LINE);        /* 清中断标志 */
     }
 }
